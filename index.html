@@ -160,16 +160,27 @@ function btcBalance(n, a){
 
 function tronBalance(n, a){
   var addr = encodeURIComponent(a);
-  return req(n.api + addr).then(function(j){
-    if (j && j.Error) throw new Error('TRON: ' + j.Error);
-    return (parseFloat(j && j.balance) || 0) / 1e6;
-  }, function(first){
-    /* Tronscan молчит — тот же баланс спрашиваем у TronGrid. */
-    return req('https://api.trongrid.io/v1/accounts/' + addr).then(function(j){
+  /* Два независимых источника сразу: на недоступной сети строка ждёт один
+     таймаут, а не два подряд. Побеждает тот, кто ответил первым. */
+  var tries = [
+    req(n.api + addr).then(function(j){
+      if (j && j.Error) throw new Error('TRON: ' + j.Error);
+      return (parseFloat(j && j.balance) || 0) / 1e6;
+    }),
+    req('https://api.trongrid.io/v1/accounts/' + addr).then(function(j){
       var row = (j && j.data && j.data[0]) || null;
       if (!row) return 0;                       /* аккаунт не активирован — это ноль */
       return (Number(row.balance) || 0) / 1e6;
-    }, function(){ throw first; });
+    })
+  ];
+  return new Promise(function(resolve, reject){
+    var left = tries.length, firstErr = null;
+    tries.forEach(function(p){
+      p.then(resolve, function(e){
+        if (!firstErr) firstErr = e;
+        if (--left === 0) reject(firstErr);
+      });
+    });
   });
 }
 

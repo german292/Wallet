@@ -81,7 +81,8 @@ function seed(){
     if (lsGet('wallet_seed') === SEED_VERSION) return;
     for (var i=0;i<ORDER.length;i++){
       var id = ORDER[i];
-      if (!lsGet('acc_'+id)) lsSet('acc_'+id, NET[id].addr);
+      /* не затираем адрес, который пользователь уже сохранил под другим ключом */
+      if (!lsGet('acc_'+id) && !lsGet(id+'_addr')) lsSet('acc_'+id, NET[id].addr);
     }
     lsSet('wallet_seed', SEED_VERSION);
   } catch(e){}
@@ -155,9 +156,11 @@ function evmBalance(n, a){
 
 function btcBalance(n, a){
   return req(n.api + encodeURIComponent(a)).then(function(j){
-    var s = (j && j.chain_stats) || {};
-    var sat = (Number(s.funded_txo_sum) || 0) - (Number(s.spent_txo_sum) || 0);
-    return sat / 1e8;
+    var s = (j && j.chain_stats) || null;
+    if (!s || typeof s.funded_txo_sum !== 'number' || typeof s.spent_txo_sum !== 'number'){
+      throw new Error('неожиданный ответ Blockstream');
+    }
+    return (s.funded_txo_sum - s.spent_txo_sum) / 1e8;
   });
 }
 
@@ -171,7 +174,9 @@ function tronBalance(n, a){
       return (parseFloat(j && j.balance) || 0) / 1e6;
     }),
     req('https://api.trongrid.io/v1/accounts/' + addr).then(function(j){
-      var row = (j && j.data && j.data[0]) || null;
+      /* ноль допустим только для подтверждённого «аккаунта нет» */
+      if (!j || j.success === false || !Array.isArray(j.data)) throw new Error('неожиданный ответ TronGrid');
+      var row = j.data[0] || null;
       if (!row) return 0;                       /* аккаунт не активирован — это ноль */
       return (Number(row.balance) || 0) / 1e6;
     })
@@ -312,16 +317,19 @@ function rowHtml(r){
 }
 
 function paint(){
-  var html = '', total = 0, priced = 0, bad = 0, loading = 0;
+  var html = '', total = 0, priced = 0, bad = 0, loading = 0, unpriced = 0;
   for (var i=0;i<model.length;i++){
     var r = model[i];
     html += rowHtml(r);
     if (r.state === 'error' || r.state === 'bad') bad++;
     if (r.state === 'loading') loading++;
+    if (r.state === 'ok' && typeof r.usd !== 'number' && NET[r.id].price) unpriced++;
     if (typeof r.usd === 'number' && isFinite(r.usd)){ total += r.usd; priced++; }
   }
   rowsEl.innerHTML = html;
-  totalEl.textContent = priced ? fmtUsd(total) : '—';
+  /* если часть строк без данных или без курса, сумма — заведомо не весь кошелёк */
+  var partial = (bad || unpriced) ? ' (частично)' : '';
+  totalEl.textContent = priced ? fmtUsd(total) + partial : ('—' + partial);
   var t = new Date().toLocaleTimeString('ru-RU');
   var parts = ['обновлено ' + t];
   if (loading) parts.push('загружаю ' + loading);
@@ -336,6 +344,9 @@ function refresh(){
   if (reloadEl) reloadEl.disabled = true;
   for (var i=0;i<model.length;i++){
     var r = model[i];
+    /* адреса перечитываем каждый цикл: их могли поменять в другой вкладке */
+    r.addr = addrOf(r.id);
+    r.valid = validAddr(NET[r.id].kind, r.addr);
     r.state = r.valid ? 'loading' : 'bad';
     r.err = ''; r.amount = null; r.usd = null;
   }

@@ -125,16 +125,19 @@ function req(url, opt, ms){
     opt.signal = ctl.signal;
     timer = setTimeout(function(){ try { ctl.abort(); } catch(e){} }, ms || TIMEOUT_MS);
   }
+  function stop(){ if (timer){ clearTimeout(timer); timer = null; } }
   return fetch(url, opt).then(function(r){
-    if (timer) clearTimeout(timer);
     if (!r.ok){
+      stop();
       var err = new Error('HTTP ' + r.status);
       err.status = r.status;
       throw err;
     }
-    return r.json();
+    /* Таймер снимаем только после тела: бывает, что заголовки пришли (200),
+       а тело висит — иначе строка осталась бы в «…» навсегда. */
+    return r.json().then(function(j){ stop(); return j; }, function(e){ stop(); throw e; });
   }, function(e){
-    if (timer) clearTimeout(timer);
+    stop();
     throw e;
   });
 }
